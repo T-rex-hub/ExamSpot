@@ -1,16 +1,81 @@
-# React + Vite
+# Smart Exam Attendance System
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+A connected exam attendance portal built with React, Vite, Node.js, and MySQL.
 
-Currently, two official plugins are available:
+Student flow:
+- Register or log in
+- Capture a live face scan
+- Receive room number and seat number
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+Admin flow:
+- Log in with the seeded admin account
+- View student registrations, face data coverage, room usage, attendance records, and reports
 
-## React Compiler
+## Stack
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+- Frontend: React 19 + Vite
+- Backend: Node.js HTTP server
+- Database: MySQL via `mysql2`
 
-## Expanding the ESLint configuration
+## Setup
 
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and [`typescript-eslint`](https://typescript-eslint.io) in your project.
+1. Install dependencies:
+
+```bash
+npm install
+```
+
+2. Copy the environment template:
+
+```bash
+cp .env.example .env
+```
+
+3. Update `.env` with your MySQL credentials.
+
+The server will create the configured database automatically if the MySQL user has permission.
+
+## Run
+
+Start the API server:
+
+```bash
+npm run server
+```
+
+In a second terminal, start the frontend:
+
+```bash
+npm run dev
+```
+
+Frontend: [http://localhost:5173](http://localhost:5173)  
+API: [http://localhost:4000/api/health](http://localhost:4000/api/health)
+
+## Default Admin Login
+
+- Email: `admin@examspot.edu`
+- Password: `Admin@123`
+
+Change these in `.env` before first run if needed.
+
+## Database
+
+- The backend creates `students`, `admins`, `rooms`, and `attendance_records`
+- Seed rooms are added automatically
+- A manual schema file is included at [server/schema.sql](/Users/giteshgoyal/Desktop/DTI/ExamSpot/server/schema.sql)
+
+## Scripts
+
+- `npm run dev` starts the Vite client
+- `npm run server` starts the Node/MySQL API
+- `npm run server:watch` starts the API in watch mode
+- `npm run build` builds the frontend
+- `npm run lint` runs ESLint on frontend and backend files
+
+## Notes
+
+- Student signup and login are stored in MySQL
+- Admin login is seeded in MySQL on first backend startup
+- Attendance marking automatically allocates room and seat data
+- The face scan step uses webcam capture UI for the project workflow; it is not a biometric ML model
