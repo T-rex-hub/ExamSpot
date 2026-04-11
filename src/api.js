@@ -32,14 +32,8 @@ async function request(path, options = {}) {
 }
 
 export const api = {
-  registerStudent(payload) {
-    return request('/api/auth/register', { method: 'POST', body: payload })
-  },
-  loginStudent(payload) {
-    return request('/api/auth/login', {
-      method: 'POST',
-      body: { role: 'student', ...payload },
-    })
+  registerStudent(token, payload) {
+    return request('/api/auth/register', { method: 'POST', token, body: payload })
   },
   loginAdmin(payload) {
     return request('/api/auth/login', {
@@ -60,8 +54,11 @@ export const api = {
       body: payload,
     })
   },
-  getStudentAllocation(token) {
-    return request('/api/student/allocation', { token })
+  deleteAttendance(token, rollNumber) {
+    return request(`/api/attendance?rollNumber=${encodeURIComponent(rollNumber)}`, {
+      method: 'DELETE',
+      token,
+    })
   },
   getDashboard(token) {
     return request('/api/admin/dashboard', { token })

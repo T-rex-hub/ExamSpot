@@ -21,8 +21,7 @@ const DEPARTMENT_OPTIONS = [
   'MBA',
 ]
 const YEAR_OPTIONS = ['1st Year', '2nd Year', '3rd Year', '4th Year']
-const STUDENT_PROTECTED_ROUTES = new Set(['/student/scan', '/student/result'])
-const ADMIN_PROTECTED_ROUTES = new Set(['/admin/dashboard', '/admin/reports'])
+const ADMIN_PROTECTED_ROUTES = new Set(['/admin/dashboard', '/admin/reports', '/admin/register', '/admin/scanner'])
 
 function readStoredJson(key) {
   if (typeof window === 'undefined') {
@@ -201,38 +200,10 @@ function App() {
       return
     }
 
-    if (STUDENT_PROTECTED_ROUTES.has(route) && session?.role !== 'student') {
-      navigate('/student/login')
-      return
-    }
-
     if (ADMIN_PROTECTED_ROUTES.has(route) && session?.role !== 'admin') {
       navigate('/admin/login')
     }
   }, [bootstrapping, navigate, route, session])
-
-  useEffect(() => {
-    if (route !== '/student/result' || session?.role !== 'student' || allocation) {
-      return undefined
-    }
-
-    let ignore = false
-
-    api
-      .getStudentAllocation(session.token)
-      .then((response) => {
-        if (ignore) {
-          return
-        }
-
-        setAllocation(response.allocation ?? null)
-      })
-      .catch(() => {})
-
-    return () => {
-      ignore = true
-    }
-  }, [allocation, route, session])
 
   useEffect(() => {
     if (route !== '/admin/dashboard' || session?.role !== 'admin') {
@@ -297,35 +268,14 @@ function App() {
   }, [route, session])
 
   async function handleStudentRegister(payload) {
-    const response = await api.registerStudent(payload)
-    setSession(response.session)
-    setAllocation(response.allocation ?? null)
+    if (!session?.token) throw new Error('Admin session missing.')
+    await api.registerStudent(session.token, payload)
+    
     setNotice({
       type: 'success',
-      message: 'Registration complete. Continue to the face scan step.',
+      message: 'Student registered successfully in the system.',
     })
-    navigate('/student/scan')
-  }
-
-  async function handleStudentLogin(payload) {
-    const response = await api.loginStudent(payload)
-    setSession(response.session)
-    setAllocation(response.allocation ?? null)
-
-    if (response.allocation) {
-      setNotice({
-        type: 'success',
-        message: 'Attendance already exists for this student. Entry pass restored.',
-      })
-      navigate('/student/result')
-      return
-    }
-
-    setNotice({
-      type: 'success',
-      message: 'Login successful. Start the live face scan.',
-    })
-    navigate('/student/scan')
+    navigate('/admin/dashboard')
   }
 
   async function handleAdminLogin(payload) {
@@ -341,13 +291,10 @@ function App() {
 
   async function handleFaceScan(scanImage) {
     if (!session?.token) {
-      throw new Error('Student session missing. Please log in again.')
+      throw new Error('Admin session missing.')
     }
 
     const response = await api.markAttendance(session.token, { scanImage })
-    setAllocation(response.allocation)
-    setNotice({ type: 'success', message: response.message })
-    navigate('/student/result')
     return response
   }
 
@@ -365,6 +312,25 @@ function App() {
       setNotice({ type: 'error', message: error.message })
     } finally {
       setReportsLoading(false)
+    }
+  }
+
+  async function handleDeleteAttendance(rollNumber) {
+    if (!session?.token) return
+    if (!window.confirm(`Are you sure you want to revoke attendance for Roll Number: ${rollNumber}?`)) return
+    
+    try {
+      setDashboardLoading(true)
+      const response = await api.deleteAttendance(session.token, rollNumber)
+      setNotice({ type: 'success', message: response.message })
+
+      // Refresh Dashboard
+      const freshDashboard = await api.getDashboard(session.token)
+      setDashboardData(freshDashboard)
+    } catch (error) {
+      setNotice({ type: 'error', message: error.message })
+    } finally {
+      setDashboardLoading(false)
     }
   }
 
@@ -393,41 +359,24 @@ function App() {
   } else {
     switch (route) {
       case '/':
-        page = (
-          <LandingPage
-            allocation={allocation}
-            navigate={navigate}
-            session={session}
-          />
-        )
-        break
-      case '/student/register':
-        page = <StudentRegistrationPage navigate={navigate} onSubmit={handleStudentRegister} />
-        break
-      case '/student/login':
-        page = <StudentLoginPage navigate={navigate} onSubmit={handleStudentLogin} />
-        break
       case '/admin/login':
-        page = <AdminLoginPage navigate={navigate} onSubmit={handleAdminLogin} />
+        if (session && session.role === 'admin') {
+          setTimeout(() => navigate('/admin/dashboard'), 0)
+        } else {
+          page = <AdminLoginPage onSubmit={handleAdminLogin} />
+        }
         break
-      case '/student/scan':
+      case '/admin/register':
+        page = <AdminRegistrationPage navigate={navigate} onSubmit={handleStudentRegister} session={session} onLogout={handleLogout} />
+        break
+      case '/admin/scanner':
         page = (
-          <FaceScanPage
-            allocation={allocation}
+          <AdminScannerPage
             navigate={navigate}
             onLogout={handleLogout}
             onScan={handleFaceScan}
             session={session}
-          />
-        )
-        break
-      case '/student/result':
-        page = (
-          <RoomAllocationPage
-            allocation={allocation}
-            navigate={navigate}
-            onLogout={handleLogout}
-            session={session}
+            setNotice={setNotice}
           />
         )
         break
@@ -438,6 +387,7 @@ function App() {
             loading={dashboardLoading}
             navigate={navigate}
             onLogout={handleLogout}
+            onDeleteAttendance={handleDeleteAttendance}
             session={session}
           />
         )
@@ -951,7 +901,7 @@ function StudentLoginPage({ navigate, onSubmit }) {
   )
 }
 
-function AdminLoginPage({ navigate, onSubmit }) {
+function AdminLoginPage({ onSubmit }) {
   const [form, setForm] = useState({ email: '', password: '' })
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
@@ -973,7 +923,7 @@ function AdminLoginPage({ navigate, onSubmit }) {
   return (
     <AuthFrame
       accentLabel="Admin Access"
-      backAction={() => navigate('/')}
+      backAction={() => {}}
       description="The admin side manages registrations, room usage, attendance records, and exportable reports from a single dark-glass control panel."
       highlights={[
         'Seeded admin account stored in MySQL',
@@ -1008,13 +958,6 @@ function AdminLoginPage({ navigate, onSubmit }) {
         <div className="form-actions">
           <button className="button" disabled={pending} type="submit">
             {pending ? 'Opening dashboard...' : 'Admin Login'}
-          </button>
-          <button
-            className="button secondary"
-            onClick={() => navigate('/student/login')}
-            type="button"
-          >
-            Student Login
           </button>
         </div>
       </form>
@@ -1308,10 +1251,9 @@ function RoomAllocationPage({ allocation, navigate, onLogout, session }) {
 function AdminLayout({ children, currentRoute, navigate, onLogout, session, subtitle, title }) {
   const navItems = [
     { label: 'Dashboard', route: '/admin/dashboard' },
-    { label: 'Students', section: 'students-section' },
-    { label: 'Face Data', section: 'face-section' },
+    { label: 'Take Attendance', route: '/admin/scanner' },
+    { label: 'Add Student', route: '/admin/register' },
     { label: 'Rooms', section: 'rooms-section' },
-    { label: 'Attendance Records', section: 'attendance-section' },
     { label: 'Reports', route: '/admin/reports' },
   ]
 
@@ -1372,7 +1314,7 @@ function AdminLayout({ children, currentRoute, navigate, onLogout, session, subt
   )
 }
 
-function AdminDashboardPage({ dashboardData, loading, navigate, onLogout, session }) {
+function AdminDashboardPage({ dashboardData, loading, navigate, onLogout, onDeleteAttendance, session }) {
   const data = dashboardData ?? {
     stats: {
       totalStudents: 0,
@@ -1415,11 +1357,11 @@ function AdminDashboardPage({ dashboardData, loading, navigate, onLogout, sessio
       </section>
 
       <section className="panel quick-actions">
-        <button className="button" onClick={() => navigate('/student/register')}>
-          Add Student
+        <button className="button" onClick={() => navigate('/admin/scanner')}>
+          Take Live Attendance
         </button>
-        <button className="button secondary" onClick={() => jumpToSection('face-section')}>
-          Upload Face Data
+        <button className="button secondary" onClick={() => navigate('/admin/register')}>
+          Add New Student
         </button>
         <button
           className="button ghost"
@@ -1495,6 +1437,7 @@ function AdminDashboardPage({ dashboardData, loading, navigate, onLogout, sessio
                   <th>Room</th>
                   <th>Seat</th>
                   <th>Status</th>
+                  <th>Actions</th>
                 </tr>
               </thead>
               <tbody>
@@ -1508,10 +1451,20 @@ function AdminDashboardPage({ dashboardData, loading, navigate, onLogout, sessio
                       <td>
                         <span className="pill success">{entry.status}</span>
                       </td>
+                      <td>
+                        <button
+                          className="button ghost"
+                          style={{ padding: '0.25rem 0.5rem', minHeight: 'auto', fontSize: '0.75rem', borderColor: 'var(--red)', color: 'var(--red)' }}
+                          onClick={() => onDeleteAttendance(entry.rollNumber)}
+                          type="button"
+                        >
+                          Revoke
+                        </button>
+                      </td>
                     </tr>
                   ))
                 ) : (
-                  <EmptyTableRow colSpan={5} label="Attendance records will appear here." />
+                  <EmptyTableRow colSpan={6} label="Attendance records will appear here." />
                 )}
               </tbody>
             </table>
@@ -1700,16 +1653,13 @@ function AttendanceReportsPage({
   )
 }
 
-function NotFoundPage({ navigate }) {
+function NotFoundPage() {
   return (
     <main className="page-shell loading-shell">
       <div className="panel loading-card">
         <BrandLockup />
         <h1>Page not found</h1>
         <p>This route is not part of the exam portal.</p>
-        <button className="button" onClick={() => navigate('/')}>
-          Return Home
-        </button>
       </div>
     </main>
   )
@@ -1752,10 +1702,16 @@ function Field({
   value,
 }) {
   const handleChange = (event) => {
-    onChange((currentValues) => ({
-      ...currentValues,
-      [name]: event.target.value,
-    }))
+    if (!name) {
+      onChange(event.target.value)
+      return
+    }
+    onChange((currentValues) => {
+      if (typeof currentValues === 'object' && currentValues !== null) {
+        return { ...currentValues, [name]: event.target.value }
+      }
+      return event.target.value
+    })
   }
 
   return (
@@ -1815,3 +1771,228 @@ function EmptyTableRow({ colSpan, label }) {
 }
 
 export default App
+
+function AdminScannerPage({ navigate, onLogout, onScan, session, setNotice }) {
+  const {
+    cameraError,
+    cameraState,
+    captureFrame,
+    capturedImage,
+    resetCapture,
+    startCamera,
+    videoRef,
+  } = useCameraCapture()
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState('')
+  const [resultData, setResultData] = useState(null)
+
+  const statusText = pending
+    ? 'AI analyzing face and marking attendance...'
+    : error || cameraError
+      ? error || cameraError
+      : capturedImage
+        ? 'Live frame captured. Submit to mark attendance.'
+        : 'Align student face with the camera for AI recognition.'
+
+  async function handleScan() {
+    setError('')
+    setResultData(null)
+    
+    let snapshot = capturedImage
+
+    if (!snapshot) {
+      snapshot = captureFrame()
+    }
+
+    if (!snapshot) {
+      return
+    }
+
+    setPending(true)
+
+    try {
+      const response = await onScan(snapshot)
+      setResultData(response)
+      setNotice({ type: 'success', message: response.message })
+      resetCapture()
+    } catch (scanError) {
+      setError(scanError.message)
+    } finally {
+      setPending(false)
+    }
+  }
+
+  return (
+    <AdminLayout
+      currentRoute="/admin/scanner"
+      navigate={navigate}
+      onLogout={onLogout}
+      session={session}
+      subtitle="Just capture their face. The AI matches it with the database and instantly assigns their room and seat number."
+      title="Live Face Recognition"
+    >
+      <section className="student-grid" style={{ gridTemplateColumns: '1fr', maxWidth: '800px', margin: '0 auto' }}>
+        <div className="panel scan-panel">
+          <div className="section-heading">
+            <div>
+              <p className="eyebrow">Teacher Interface</p>
+              <h3>Face Capture &amp; Auto-Verify</h3>
+            </div>
+          </div>
+
+          <CameraViewport
+            cameraState={cameraState}
+            capturedImage={capturedImage}
+            scanning={pending}
+            videoRef={videoRef}
+          />
+          <StatusMessage
+            message={statusText}
+            tone={error || cameraError ? 'error' : pending ? 'warning' : 'neutral'}
+          />
+          <div className="camera-actions">
+            <button
+              className="button secondary"
+              onClick={startCamera}
+              type="button"
+            >
+              Start Camera
+            </button>
+            <button
+              className="button"
+              disabled={pending}
+              onClick={handleScan}
+              type="button"
+            >
+              {pending ? 'Marking...' : 'Mark Present & Allocate Room'}
+            </button>
+            <button
+              className="button ghost"
+              onClick={resetCapture}
+              type="button"
+            >
+              Reset Capture
+            </button>
+          </div>
+          
+          {resultData ? (
+             <div className="info-stack" style={{ marginTop: '2rem' }}>
+              <div className="status-card success-card" style={{ marginBottom: '1rem' }}>
+                 <p>{resultData.message}</p>
+              </div>
+              <InfoRow label="Student Name" value={resultData.studentName} />
+              <InfoRow label="Exam" value={resultData.allocation.examName} />
+              <div className="seat-highlight">
+                <div>
+                  <span>Room Number</span>
+                  <strong>{resultData.allocation.roomNumber}</strong>
+                </div>
+                <div>
+                  <span>Seat Number</span>
+                  <strong>{resultData.allocation.seatNumber}</strong>
+                </div>
+              </div>
+            </div>
+          ) : null}
+        </div>
+      </section>
+    </AdminLayout>
+  )
+}
+
+function AdminRegistrationPage({ navigate, onSubmit, session, onLogout }) {
+  const {
+    cameraError,
+    cameraState,
+    captureFrame,
+    capturedImage,
+    resetCapture,
+    startCamera,
+    videoRef,
+  } = useCameraCapture()
+  const [form, setForm] = useState({
+    fullName: '',
+    rollNumber: '',
+    department: DEPARTMENT_OPTIONS[0],
+    year: YEAR_OPTIONS[0],
+    email: '',
+    password: '',
+  })
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState('')
+
+  async function handleSubmit(event) {
+    event.preventDefault()
+    setError('')
+
+    if (!capturedImage) {
+      setError('Capture a face image before creating the student account.')
+      return
+    }
+
+    setPending(true)
+
+    try {
+      await onSubmit({ ...form, faceImage: capturedImage })
+    } catch (submitError) {
+      setError(submitError.message)
+    } finally {
+      setPending(false)
+    }
+  }
+
+  return (
+    <AdminLayout
+      currentRoute="/admin/register"
+      navigate={navigate}
+      onLogout={onLogout}
+      session={session}
+      subtitle="Register a new student into the system with their facial data."
+      title="Add New Student"
+    >
+      <form className="stack-lg panel auth-card" onSubmit={handleSubmit} style={{maxWidth: '800px', margin: '0 auto', boxShadow: 'none' }}>
+        <div className="form-grid">
+          <Field label="Full Name" name="fullName" onChange={setForm} placeholder="Enter full name" value={form.fullName} />
+          <Field label="Roll Number" name="rollNumber" onChange={setForm} placeholder="Enter roll number" value={form.rollNumber} />
+          <Field label="Department" name="department" onChange={setForm} options={DEPARTMENT_OPTIONS} value={form.department} />
+          <Field label="Year" name="year" onChange={setForm} options={YEAR_OPTIONS} value={form.year} />
+          <Field label="Email" name="email" onChange={setForm} placeholder="student@college.edu" type="email" value={form.email} />
+          <Field label="Password" name="password" onChange={setForm} placeholder="Create password" type="password" value={form.password} />
+        </div>
+
+        <div className="camera-card" style={{ marginTop: '2rem' }}>
+          <div className="section-heading">
+            <div>
+              <p className="eyebrow">Face Capture</p>
+              <h3>Webcam registration</h3>
+            </div>
+            <span className={`pill ${cameraState === 'live' ? 'success' : 'neutral'}`}>
+              {cameraState === 'live' ? 'Camera Active' : 'Ready'}
+            </span>
+          </div>
+          <CameraViewport
+            cameraState={cameraState}
+            capturedImage={capturedImage}
+            videoRef={videoRef}
+          />
+          <div className="camera-actions">
+            <button className="button secondary" onClick={startCamera} type="button">Start Camera</button>
+            <button className="button" onClick={captureFrame} type="button">Capture Face</button>
+            <button className="button ghost" onClick={resetCapture} type="button">Retake</button>
+          </div>
+          <StatusMessage
+            message={error || cameraError || (capturedImage ? 'Face preview captured.' : 'Start the camera and capture the student face image.')}
+            tone={error || cameraError ? 'error' : 'neutral'}
+          />
+        </div>
+
+        <div className="form-actions" style={{ marginTop: '2rem' }}>
+          <button className="button" disabled={pending} type="submit">
+            {pending ? 'Registering...' : 'Complete Registration'}
+          </button>
+        </div>
+      </form>
+    </AdminLayout>
+  )
+}
+

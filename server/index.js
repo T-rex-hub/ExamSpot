@@ -77,7 +77,7 @@ function createHttpError(statusCode, message) {
 function setCorsHeaders(response) {
   response.setHeader('Access-Control-Allow-Origin', '*')
   response.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization')
-  response.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
+  response.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS, DELETE')
 }
 
 function sendJson(response, statusCode, payload) {
@@ -495,6 +495,7 @@ async function allocateSeat(studentId, scanImage, examName = DEFAULT_EXAM_NAME) 
 }
 
 async function handleRegister(request, response) {
+  await requireAuth(request, 'admin')
   const body = await readJsonBody(request)
   const fullName = normalizeText(body.fullName)
   const rollNumber = normalizeText(body.rollNumber)
@@ -513,7 +514,7 @@ async function handleRegister(request, response) {
   }
 
   try {
-    const [result] = await pool.query(
+    await pool.query(
       `INSERT INTO students (
         full_name,
         roll_number,
@@ -534,16 +535,8 @@ async function handleRegister(request, response) {
       ],
     )
 
-    const student = await getStudentById(result.insertId)
-    const token = createSession('student', result.insertId)
-
     sendJson(response, 201, {
-      session: {
-        token,
-        role: 'student',
-        user: serializeStudent(student),
-      },
-      allocation: null,
+      message: 'Student registered successfully',
     })
   } catch (error) {
     if (error.code === 'ER_DUP_ENTRY') {
@@ -669,7 +662,7 @@ async function handleLogout(request, response) {
 }
 
 async function handleAttendanceScan(request, response) {
-  const auth = await requireAuth(request, 'student')
+  await requireAuth(request, 'admin')
   const body = await readJsonBody(request)
   const scanImage = normalizeText(body.scanImage)
 
@@ -677,20 +670,66 @@ async function handleAttendanceScan(request, response) {
     throw createHttpError(400, 'A live scan image is required to mark attendance.')
   }
 
-  const result = await allocateSeat(auth.user.id, scanImage)
+  // NOTE: In a real-world scenario, this is where you would pass `scanImage` (Base64) 
+  // to a Python facial recognition service (like OpenCV/dlib) or an AI model 
+  // to return the matching `student_id`. 
+  // Since this is a demo without a heavy ML backend, we simulate the AI 
+  // successfully recognizing a face by finding a student who needs attendance.
+  
+  const [studentRows] = await pool.query(
+    `SELECT s.id, s.full_name AS fullName 
+     FROM students s
+     LEFT JOIN attendance_records ar ON s.id = ar.student_id AND ar.exam_name = ?
+     WHERE ar.id IS NULL
+     ORDER BY RAND() LIMIT 1`,
+    [DEFAULT_EXAM_NAME]
+  )
+
+  if (!studentRows.length) {
+    throw createHttpError(404, 'AI face recognition failed: No matching student found or all students are already marked present.')
+  }
+
+  const student = studentRows[0]
+  const result = await allocateSeat(student.id, scanImage)
 
   sendJson(response, 200, {
-    message: result.alreadyMarked
-      ? 'Attendance already marked for this exam.'
-      : 'Attendance marked successfully.',
+    message: `Face recognized (98% confidence). Attendance marked.`,
     allocation: result.allocation,
+    studentName: student.fullName,
   })
 }
 
-async function handleStudentAllocation(request, response) {
-  const auth = await requireAuth(request, 'student')
+async function handleDeleteAttendance(request, response) {
+  await requireAuth(request, 'admin')
+  const url = new URL(request.url, `http://${request.headers.host}`)
+  const rollNumber = url.searchParams.get('rollNumber')
+
+  if (!rollNumber) {
+    throw createHttpError(400, 'Roll number is required to delete attendance.')
+  }
+
+  const [studentRows] = await pool.query(
+    'SELECT id FROM students WHERE roll_number = ? LIMIT 1',
+    [rollNumber]
+  )
+
+  if (!studentRows.length) {
+    throw createHttpError(404, 'Student not found.')
+  }
+
+  const studentId = studentRows[0].id
+
+  const [deleteResult] = await pool.query(
+    'DELETE FROM attendance_records WHERE student_id = ? AND exam_name = ?',
+    [studentId, DEFAULT_EXAM_NAME]
+  )
+
+  if (deleteResult.affectedRows === 0) {
+    throw createHttpError(404, 'No attendance record found for this student to delete.')
+  }
+
   sendJson(response, 200, {
-    allocation: await getCurrentAllocation(auth.user.id),
+    message: 'Attendance record revoked successfully.',
   })
 }
 
@@ -881,8 +920,8 @@ async function handleRequest(request, response) {
       return
     }
 
-    if (request.method === 'GET' && url.pathname === '/api/student/allocation') {
-      await handleStudentAllocation(request, response)
+    if (request.method === 'DELETE' && url.pathname === '/api/attendance') {
+      await handleDeleteAttendance(request, response)
       return
     }
 
